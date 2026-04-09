@@ -465,7 +465,36 @@ class EmailAdapter(BasePlatformAdapter):
         reply_to: Optional[str] = None,
         metadata: Optional[Dict[str, Any]] = None,
     ) -> SendResult:
-        """Send an email reply to the given address."""
+        """Send an email reply to the given address.
+
+        If the response contains [SILENT], suppress the SMTP send entirely.
+        This is the email equivalent of cron's SILENT_MARKER — the agent
+        produced a response but explicitly opts out of delivery.
+        """
+        # Check for [SILENT] marker — agent opts out of sending
+        if "[SILENT]" in content.upper():
+            logger.info("[Email] Response contains [SILENT] — suppressing send to %s", chat_id)
+            return SendResult(success=True, message_id=None)
+
+        # Suppress internal error messages from leaking via SMTP.
+        # These are system errors (auth failures, provider issues, etc.) that
+        # should never be sent as email replies to external senders.
+        _error_patterns = (
+            "⚠️ Provider authentication failed",
+            "⚠️ Provider",
+            "No response generated",
+            "Refresh session has been revoked",
+            "Run `hermes model` to re-authenticate",
+            "rate limit",
+            "Rate limit",
+        )
+        if any(pat in content for pat in _error_patterns):
+            logger.warning(
+                "[Email] Suppressing internal error from being sent to %s: %s",
+                chat_id, content[:200],
+            )
+            return SendResult(success=True, message_id=None)
+
         try:
             loop = asyncio.get_running_loop()
             message_id = await loop.run_in_executor(
